@@ -1,0 +1,154 @@
+const TelegramBot = require("node-telegram-bot-api");
+const config = require("./config");
+const { fetchBuffer } = require("./lib/http");
+const recon = require("./lib/recon");
+const extract = require("./lib/extract");
+const { saveResult } = require("./lib/fsutil");
+const fs = require("fs");
+const path = require("path");
+
+const bot = new TelegramBot(config.TOKEN, { polling: true });
+const isOwner = (msg) => Number(msg.from && msg.from.id) === Number(config.OWNER_ID);
+
+bot.onText(/^\/start(?:@\w+)?$/, async (msg) => {
+  try {
+    const text = [
+      "daftar perintah:",
+      "/start — menu",
+      "/collect <url> — recon endpoint",
+      "/collectpost <url> — post probe",
+      "/senddb — kirim db terbaru",
+      "/deobf [key] — reply file untuk decode",
+      "/load <url> <count> — concurrency test",
+      "kirim .apk — scan apk, cari domain",
+    ].join("\n");
+    await bot.sendMessage(msg.chat.id, text);
+  } catch (err) {
+    console.error(err);
+  }
+});
+
+bot.onText(/^\/senddb(?:@\w+)?$/, async (msg) => {
+  try {
+    if (!isOwner(msg)) return;
+    const dir = config.DB_DIR;
+    if (!fs.existsSync(dir)) {
+      await bot.sendMessage(msg.chat.id, "belum ada");
+      return;
+    }
+    const files = fs.readdirSync(dir)
+      .map((name) => {
+        const fullPath = path.join(dir, name);
+        const stat = fs.statSync(fullPath);
+        return stat.isFile() ? { fullPath, mtimeMs: stat.mtimeMs } : null;
+      })
+      .filter(Boolean)
+      .sort((a, b) => b.mtimeMs - a.mtimeMs);
+    if (files.length === 0) {
+      await bot.sendMessage(msg.chat.id, "belum ada");
+      return;
+    }
+    await bot.sendDocument(msg.chat.id, files[0].fullPath);
+  } catch (err) {
+    console.error(err);
+    await bot.sendMessage(msg.chat.id, "belum ada").catch(() => {});
+  }
+});
+
+bot.onText(/\/collect (.+)/, async (msg, match) => {
+  if (!isOwner(msg)) return;
+  const url = match[1].trim();
+  try {
+    const hasil = await recon.probe(url);
+    const { jsonPath, txtPath } = saveResult("collect", hasil);
+    await bot.sendDocument(msg.chat.id, jsonPath, { caption: "collect json" });
+    await bot.sendDocument(msg.chat.id, txtPath, { caption: "collect txt" });
+  } catch (e) {
+    await bot.sendMessage(msg.chat.id, `err: ${e.message}`);
+  }
+});
+
+bot.onText(/\/collectpost (.+)/, async (msg, match) => {
+  if (!isOwner(msg)) return;
+  const url = match[1].trim();
+  const payloads = [
+    { username: "admin", password: "admin" },
+    { username: "admin", password: "password" },
+    { username: "test", password: "test" },
+    { username: "user", password: "user" },
+  ];
+  try {
+    const hasil = await recon.postProbe(url, ["/api/login", "/login", "/api/auth"], payloads);
+    const { jsonPath, txtPath } = saveResult("collectpost", hasil);
+    await bot.sendDocument(msg.chat.id, jsonPath, { caption: "collectpost json" });
+    await bot.sendDocument(msg.chat.id, txtPath, { caption: "collectpost txt" });
+  } catch (e) {
+    await bot.sendMessage(msg.chat.id, `err: ${e.message}`);
+  }
+});
+
+bot.onText(/\/deobf(?:\s+(\S+))?/, async (msg, match) => {
+  if (!isOwner(msg)) return;
+  const target = msg.reply_to_message && msg.reply_to_message.document;
+  if (!target) return bot.sendMessage(msg.chat.id, "reply file dulu");
+  const key = match[1] || null;
+  try {
+    const buf = await fetchBuffer(target.file_id);
+    const out = extract.deobf(buf.toString("utf8"), key);
+    const outBuf = Buffer.from(out, "utf8");
+    await bot.sendDocument(msg.chat.id, outBuf, { caption: `deobf ${outBuf.length}B` });
+  } catch (e) {
+    await bot.sendMessage(msg.chat.id, `err: ${e.message}`);
+  }
+});
+
+bot.onText(/\/load (\S+)(?:\s+(\d+))?/, async (msg, match) => {
+  if (!isOwner(msg)) return;
+  const url = match[1];
+  const count = match[2] ? parseInt(match[2], 10) : config.CONCURRENCY;
+  try {
+    const loadgen = require("./lib/loadgen");
+    const r = await loadgen.run(url, count, config.CONCURRENCY);
+    await bot.sendMessage(msg.chat.id, `ok ${r.ok} / err ${r.err} / total ${r.total}`);
+  } catch (e) {
+    await bot.sendMessage(msg.chat.id, `err: ${e.message}`);
+  }
+});
+
+bot.on("document", async (msg) => {
+  if (!isOwner(msg)) return;
+  const name = (msg.document.file_name || "").toLowerCase();
+  if (!name.endsWith(".apk")) return;
+  try {
+    const buf = await fetchBuffer(msg.document.file_id);
+    const hasil = extract.scanZip(buf);
+    const { jsonPath } = saveResult("apk", hasil);
+    await bot.sendDocument(msg.chat.id, jsonPath, { caption: "apk scan" });
+    const list = (hasil.domains || []).slice(0, 10);
+    const buttons = list.map((d) => [{ text: d, callback_data: `collect:${d}` }]);
+    if (buttons.length) {
+      await bot.sendMessage(msg.chat.id, "pilih domain:", {
+        reply_markup: { inline_keyboard: buttons },
+      });
+    }
+  } catch (e) {
+    await bot.sendMessage(msg.chat.id, `err: ${e.message}`);
+  }
+});
+
+bot.on("callback_query", async (q) => {
+  if (!isOwner(q)) return;
+  const data = q.data || "";
+  if (!data.startsWith("collect:")) return;
+  const domain = data.slice(8);
+  try {
+    await bot.answerCallbackQuery(q.id, { text: "jalan..." });
+    const hasil = await recon.probe(`http://${domain}`);
+    const { jsonPath } = saveResult("cb", hasil);
+    await bot.sendDocument(q.message.chat.id, jsonPath, { caption: domain });
+  } catch (e) {
+    await bot.sendMessage(q.message.chat.id, `err: ${e.message}`);
+  }
+});
+
+console.log("bot up");
