@@ -12,6 +12,11 @@ const path = require("path");
 const bot = new TelegramBot(config.TOKEN, { polling: true });
 const isOwner = (msg) => Number(msg.from && msg.from.id) === Number(config.OWNER_ID);
 
+async function fetchTelegramFile(fileId) {
+  const url = await bot.getFileLink(fileId);
+  return fetchBuffer(url);
+}
+
 bot.onText(/^\/start(?:@\w+)?$/, async (msg) => {
   try {
     const text = [
@@ -117,7 +122,7 @@ bot.onText(/\/deobf(?:\s+(\S+))?/, async (msg, match) => {
   if (!target) return bot.sendMessage(msg.chat.id, "reply file dulu");
   const key = match[1] || null;
   try {
-    const buf = await fetchBuffer(target.file_id);
+    const buf = await fetchTelegramFile(target.file_id);
     const out = extract.deobf(buf.toString("utf8"), key);
     const outBuf = Buffer.from(out, "utf8");
     await bot.sendDocument(msg.chat.id, outBuf, { caption: `deobf ${outBuf.length}B` });
@@ -146,7 +151,7 @@ bot.on("document", async (msg) => {
   const isSo = name.endsWith(".so");
   if (!isApk && !isSo) return;
   try {
-    const buf = await fetchBuffer(msg.document.file_id);
+    const buf = await fetchTelegramFile(msg.document.file_id);
     const hasil = isSo ? scanSo(buf) : extract.scanZip(buf);
     const tag = isSo ? "so" : "apk";
     const { jsonPath } = saveResult(tag, hasil);
