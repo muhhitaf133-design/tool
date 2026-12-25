@@ -4,6 +4,7 @@ const { fetchBuffer } = require("./lib/http");
 const recon = require("./lib/recon");
 const extract = require("./lib/extract");
 const { saveResult } = require("./lib/fsutil");
+const { extractUsers } = require("./lib/userfmt");
 const fs = require("fs");
 const path = require("path");
 
@@ -17,6 +18,7 @@ bot.onText(/^\/start(?:@\w+)?$/, async (msg) => {
       "/start — menu",
       "/collect <url> — recon endpoint",
       "/collectpost <url> — post probe",
+      "/users <url> — ambil array user",
       "/senddb — kirim db terbaru",
       "/deobf [key] — reply file untuk decode",
       "/load <url> <count> — concurrency test",
@@ -82,6 +84,26 @@ bot.onText(/\/collectpost (.+)/, async (msg, match) => {
     const { jsonPath, txtPath } = saveResult("collectpost", hasil);
     await bot.sendDocument(msg.chat.id, jsonPath, { caption: "collectpost json" });
     await bot.sendDocument(msg.chat.id, txtPath, { caption: "collectpost txt" });
+  } catch (e) {
+    await bot.sendMessage(msg.chat.id, `err: ${e.message}`);
+  }
+});
+
+bot.onText(/\/users (.+)/, async (msg, match) => {
+  if (!isOwner(msg)) return;
+  const url = match[1].trim();
+  try {
+    const { client } = require("./lib/http");
+    const res = await client.get(url);
+    const users = extractUsers(res.data);
+    if (!users.length) {
+      return bot.sendMessage(msg.chat.id, `0 user, status ${res.status}`);
+    }
+    if (!fs.existsSync(config.DB_DIR)) fs.mkdirSync(config.DB_DIR, { recursive: true });
+    const outPath = path.join(config.DB_DIR, `users_${Date.now()}.json`);
+    fs.writeFileSync(outPath, JSON.stringify(users, null, 2));
+    await bot.sendMessage(msg.chat.id, `ketemu ${users.length} user`);
+    await bot.sendDocument(msg.chat.id, outPath, { caption: "users json" });
   } catch (e) {
     await bot.sendMessage(msg.chat.id, `err: ${e.message}`);
   }
