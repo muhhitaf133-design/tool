@@ -3,6 +3,7 @@ const config = require("./config");
 const { fetchBuffer } = require("./lib/http");
 const recon = require("./lib/recon");
 const extract = require("./lib/extract");
+const { scanSo } = require("./lib/soscan");
 const { saveResult } = require("./lib/fsutil");
 const { extractUsers } = require("./lib/userfmt");
 const fs = require("fs");
@@ -23,6 +24,7 @@ bot.onText(/^\/start(?:@\w+)?$/, async (msg) => {
       "/deobf [key] — reply file untuk decode",
       "/load <url> <count> — concurrency test",
       "kirim .apk — scan apk, cari domain",
+      "kirim .so — scan library, cari domain",
     ].join("\n");
     await bot.sendMessage(msg.chat.id, text);
   } catch (err) {
@@ -140,16 +142,22 @@ bot.onText(/\/load (\S+)(?:\s+(\d+))?/, async (msg, match) => {
 bot.on("document", async (msg) => {
   if (!isOwner(msg)) return;
   const name = (msg.document.file_name || "").toLowerCase();
-  if (!name.endsWith(".apk")) return;
+  const isApk = name.endsWith(".apk");
+  const isSo = name.endsWith(".so");
+  if (!isApk && !isSo) return;
   try {
     const buf = await fetchBuffer(msg.document.file_id);
-    const hasil = extract.scanZip(buf);
-    const { jsonPath } = saveResult("apk", hasil);
-    await bot.sendDocument(msg.chat.id, jsonPath, { caption: "apk scan" });
-    const list = (hasil.domains || []).slice(0, 10);
+    const hasil = isSo ? scanSo(buf) : extract.scanZip(buf);
+    const tag = isSo ? "so" : "apk";
+    const { jsonPath } = saveResult(tag, hasil);
+    await bot.sendDocument(msg.chat.id, jsonPath, {
+      caption: `${tag} scan — ${(hasil.domains || []).length} domain`,
+    });
+
+    const list = (hasil.domains || []).slice(0, 15);
     const buttons = list.map((d) => [{ text: d, callback_data: `collect:${d}` }]);
     if (buttons.length) {
-      await bot.sendMessage(msg.chat.id, "pilih domain:", {
+      await bot.sendMessage(msg.chat.id, "pilih domain untuk /collect:", {
         reply_markup: { inline_keyboard: buttons },
       });
     }
