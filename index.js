@@ -25,6 +25,7 @@ bot.onText(/^\/start(?:@\w+)?$/, async (msg) => {
       "/collect <url> — recon endpoint",
       "/collectpost <url> — post probe",
       "/users <url> — ambil array user",
+      "/peek <url> — lihat body mentah",
       "/senddb — kirim db terbaru",
       "/deobf [key] — reply file untuk decode",
       "/load <url> <count> — concurrency test",
@@ -104,13 +105,30 @@ bot.onText(/\/users (.+)/, async (msg, match) => {
     const res = await client.get(url);
     const users = extractUsers(res.data);
     if (!users.length) {
-      return bot.sendMessage(msg.chat.id, `0 user, status ${res.status}`);
+      const body = typeof res.data === "string" ? res.data : JSON.stringify(res.data);
+      return bot.sendMessage(
+        msg.chat.id,
+        `0 user, status ${res.status}\nbody: ${String(body).slice(0, 500)}`
+      );
     }
     if (!fs.existsSync(config.DB_DIR)) fs.mkdirSync(config.DB_DIR, { recursive: true });
     const outPath = path.join(config.DB_DIR, `users_${Date.now()}.json`);
     fs.writeFileSync(outPath, JSON.stringify(users, null, 2));
     await bot.sendMessage(msg.chat.id, `ketemu ${users.length} user`);
     await bot.sendDocument(msg.chat.id, outPath, { caption: "users json" });
+  } catch (e) {
+    await bot.sendMessage(msg.chat.id, `err: ${e.message}`);
+  }
+});
+
+bot.onText(/\/peek (.+)/, async (msg, match) => {
+  if (!isOwner(msg)) return;
+  const url = match[1].trim();
+  try {
+    const { client } = require("./lib/http");
+    const res = await client.get(url);
+    const body = typeof res.data === "string" ? res.data : JSON.stringify(res.data);
+    await bot.sendMessage(msg.chat.id, `status ${res.status}\n${String(body).slice(0, 3500)}`);
   } catch (e) {
     await bot.sendMessage(msg.chat.id, `err: ${e.message}`);
   }
